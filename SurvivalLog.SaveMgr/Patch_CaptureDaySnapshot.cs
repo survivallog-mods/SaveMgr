@@ -13,21 +13,36 @@ internal static class Patch_CaptureDaySnapshot
 {
     /// <summary>hook 最近触发时刻（DayWatcher 抑制双触发用）。</summary>
     internal static DateTime LastFire = DateTime.MinValue;
+    private static DateTime? _preBaseline;
 
     private static MethodBase TargetMethod() =>
         AccessTools.Method(typeof(GameCore.HotUpdate.GameSaveManager), "CaptureDaySnapshot",
             new[] { typeof(int) });
 
+    private static void Prefix()
+    {
+        try
+        {
+            if (SaveMgrPlugin.Enabled != null && !SaveMgrPlugin.Enabled.Value) { _preBaseline = null; return; }
+            _preBaseline = SaveEnv.TryMainWriteTime();
+        }
+        catch { _preBaseline = null; }
+    }
+
     private static void Postfix(int day)
     {
         try
         {
+            var baseline = _preBaseline;
+            _preBaseline = null;
+            if (SaveMgrPlugin.Enabled != null && !SaveMgrPlugin.Enabled.Value) return;
             LastFire = DateTime.Now;
             SaveMgrPlugin.Trace($"hook: CaptureDaySnapshot(day={day})");
             var svc = SaveMgrPlugin.Service;
             if (svc == null) return;
             if (SaveMgrPlugin.AutoBackup != null && !SaveMgrPlugin.AutoBackup.Value) return;
-            SaveMgrRuntime.Enqueue(() => svc.OnSettlement(day));
+            baseline ??= SaveEnv.TryMainWriteTime();
+            SaveMgrRuntime.Enqueue(() => svc.OnSettlement(day, baseline));
         }
         catch (Exception e) { SaveMgrPlugin.Trace("hook: " + e.Message); }
     }

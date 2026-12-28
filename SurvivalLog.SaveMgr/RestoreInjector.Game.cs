@@ -41,7 +41,7 @@ public static partial class RestoreInjector
             gs.FileName = newFile;
             gs.Name = entryName;
             var serialized = GameCore.HotUpdate.MemoryPackToolsExpand.SerializeObject(gs);
-            GameCore.HotUpdate.TemporaryFile.WritFile(dest, serialized);
+            GameCore.HotUpdate.TemporaryFile.WritFile(dest, serialized, false);
             SaveMgrPlugin.Trace("inject: 身份重写 → " + newFile + "（Name=" + entryName + "）");
 
             gsm.AddHistoryEntry(newFile, entryName);
@@ -153,7 +153,7 @@ public static partial class RestoreInjector
             gs.FileName = f;
             gs.Name = TimestampOf(f);
             var serialized = GameCore.HotUpdate.MemoryPackToolsExpand.SerializeObject(gs);
-            GameCore.HotUpdate.TemporaryFile.WritFile(path, serialized);
+            GameCore.HotUpdate.TemporaryFile.WritFile(path, serialized, false);
             return true;
         }
         catch (System.Exception e) { SaveMgrPlugin.Trace("rewrite: " + e.Message); return false; }

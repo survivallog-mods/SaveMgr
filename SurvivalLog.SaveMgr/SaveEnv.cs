@@ -57,6 +57,11 @@ public static class SaveEnv
         {
             var gsm = Gsm;
             if (gsm == null) return _cachedName;
+            if (gsm.IsInBattle)
+            {
+                var active = gsm.GetGameSaveData()?.FileName;
+                if (!string.IsNullOrEmpty(active)) return _cachedName = active;
+            }
             EnsureHistoryReady();
             var name = gsm.GetLastPlayFileName();
             if (!string.IsNullOrEmpty(name)) _cachedName = name;
@@ -71,6 +76,25 @@ public static class SaveEnv
         var n = CurrentSaveName();
         if (n == null) return null;
         return n.EndsWith(".bytes", System.StringComparison.OrdinalIgnoreCase) ? n[..^".bytes".Length] : n;
+    }
+
+    /// <summary>当前主档完整路径（Saves/&lt;基名&gt;.bytes）；不可用 → null。</summary>
+    public static string CurrentMainPath()
+    {
+        var dir = SavesDir();
+        var name = CurrentSaveBase();
+        return dir == null || name == null ? null : Path.Combine(dir, name + ".bytes");
+    }
+
+    /// <summary>当场读取当前主档 mtime（供结算 Postfix 在游戏异步写盘前采基线）；失败 → null。</summary>
+    public static DateTime? TryMainWriteTime()
+    {
+        try
+        {
+            var p = CurrentMainPath();
+            return string.IsNullOrEmpty(p) || !File.Exists(p) ? null : File.GetLastWriteTime(p);
+        }
+        catch { return null; }
     }
 
     /// <summary>该档在历史列表里的 Day（按去后缀基名比对，兼容两种存储形态）；无匹配/异常 → -1。</summary>

@@ -123,6 +123,131 @@ internal static class SavepointTests
             for (var k = 0; k < 8; k++) { System.Threading.Thread.Sleep(60); svc4.Tick(); }
             check(staged4.Count == 1 && persistCalls == 3, "Manual_Retries_Until_Persist");
 
+            // 结算：游戏在 2s 队列排空前已写完主档，凭 Postfix 当场采到的 baselineMtime 仍可命中
+            var stagedBase = new System.Collections.Generic.List<string>();
+            var svcBase = new SavepointService(store, () => "Save_base", () => main,
+                () => 1, () => 10, saves, f => stagedBase.Add(f), _ => { });
+            var preWriteMtime = File.GetLastWriteTime(main);
+            File.WriteAllBytes(main, new byte[] { 5, 6, 7, 8 });
+            File.SetLastWriteTime(main, preWriteMtime.AddSeconds(2));
+            svcBase.OnSettlement(30, preWriteMtime);
+            svcBase.Tick();
+            check(stagedBase.Count == 1 && store.ReadLastAutoDay("Save_base") == 30,
+                "Settlement_BaselineMtime_CapturesPreDrainWrite");
+
+            // 保护上限：文件数超限拦截手动存档（不调 persist，不计 .bak）
+            var qDir = Path.Combine(root, "SavesQuota");
+            Directory.CreateDirectory(qDir);
+            var qMain = Path.Combine(qDir, "Save_q0.bytes");
+            File.WriteAllBytes(qMain, new byte[10]);
+            File.WriteAllBytes(Path.Combine(qDir, "Save_q1.bytes"), new byte[10]);
+            File.WriteAllBytes(Path.Combine(qDir, "Save_q2.bytes.bak"), new byte[999]);
+            var qStaged = new System.Collections.Generic.List<string>();
+            var qPersist = 0;
+            var autoBlocked = new System.Collections.Generic.List<string>();
+            var svcQ = new SavepointService(store, () => "Save_q0", () => qMain,
+                () => 1, () => 10, qDir, f => qStaged.Add(f), _ => { },
+                persist: () => qPersist++,
+                onAutoLimitBlocked: m => autoBlocked.Add(m),
+                maxCloudFiles: 2, maxCloudBytes: 1024 * 1024);
+            var errCount = svcQ.ManualSaveNow();
+            check(errCount != null && errCount.Contains("清理") && qPersist == 0,
+                "Quota_Blocks_Manual_WhenFileCountReached");
+
+            // 保护上限：自动存档超限时跳过武装并触发提醒回调
+            var qMtime0 = File.GetLastWriteTime(qMain);
+            File.WriteAllBytes(qMain, new byte[12]);
+            File.SetLastWriteTime(qMain, qMtime0.AddSeconds(2));
+            svcQ.OnSettlement(40, qMtime0);
+            svcQ.Tick();
+            check(qStaged.Count == 0 && autoBlocked.Count == 1 && autoBlocked[0].Contains("保护上限"),
+                "Quota_Blocks_Auto_AndNotifies");
+
+            // 保护上限：手动清理后立即可恢复手动与自动存档
+            File.Delete(Path.Combine(qDir, "Save_q1.bytes"));
+            check(svcQ.CheckQuota() == null, "Quota_Recovers_AfterManualCleanup");
+            var errAfter = svcQ.ManualSaveNow();
+            check(errAfter == null && qPersist == 1, "Quota_Allows_Manual_AfterCleanup");
+
+            // 保护上限：总容量超限拦截手动存档（同时确认 .bak 不计入容量）
+            var qBytesPersist = 0;
+            var svcQB = new SavepointService(store, () => "Save_q0", () => qMain,
+                () => 1, () => 10, qDir, _ => { }, _ => { },
+                persist: () => qBytesPersist++,
+                maxCloudFiles: 100, maxCloudBytes: 100);
+            check(svcQB.CheckQuota() == null, "Quota_Ignores_BakBytes");
+            var svcQBHit = new SavepointService(store, () => "Save_q0", () => qMain,
+                () => 1, () => 10, qDir, _ => { }, _ => { },
+                persist: () => qBytesPersist++,
+                maxCloudFiles: 100, maxCloudBytes: 10);
+            var errBytes = svcQBHit.ManualSaveNow();
+            check(errBytes != null && errBytes.Contains("MB") && qBytesPersist == 0,
+                "Quota_Blocks_Manual_WhenBytesReached");
+
+            // 审查回归 1：ManualSaveNow 调 persist 抛异常后不留幽灵 _pending（超时绝不后台重试）
+            var ghostCalls = 0;
+            var ghostStaged = new System.Collections.Generic.List<string>();
+            var svcGhost = new SavepointService(store, () => "Save_ghost", () => main,
+                () => 1, () => 10, saves, f => ghostStaged.Add(f), _ => { },
+                waitTimeout: TimeSpan.FromMilliseconds(30),
+                persist: () => { ghostCalls++; throw new InvalidOperationException("too-early"); });
+            var errGhost = svcGhost.ManualSaveNow();
+            System.Threading.Thread.Sleep(60);
+            svcGhost.Tick();
+            check(errGhost == "too-early" && ghostCalls == 1 && ghostStaged.Count == 0,
+                "Manual_PersistThrows_DoesNotLeaveGhostPending");
+
+            // 审查回归 2：进行中的手动存档不会被跨天 OnSettlement 覆写
+            var raceStaged = new System.Collections.Generic.List<string>();
+            var svcRace = new SavepointService(store, () => "Save_race", () => main,
+                () => 1, () => 10, saves, f => raceStaged.Add(f), _ => { },
+                waitTimeout: TimeSpan.FromMilliseconds(30),
+                persist: () => { });
+            svcRace.ManualSaveNow();
+            svcRace.OnSettlement(11);
+            System.Threading.Thread.Sleep(60);
+            svcRace.Tick(); // 重试 #1
+            System.Threading.Thread.Sleep(60);
+            svcRace.Tick(); // 重试 #2
+            System.Threading.Thread.Sleep(60);
+            svcRace.Tick(); // 超时回调 null（仅 manual 触发，证明未被 auto 覆写）
+            check(raceStaged.Count == 1 && raceStaged[0] == null,
+                "Manual_NotOverwritten_By_OnSettlement");
+
+            // 审查回归 3：savesDir 惰性解析（构造期为 null、运行期就绪后限额与落盘均生效）
+            var lazyReady = false;
+            var lazyDir = Path.Combine(root, "SavesLazy");
+            Directory.CreateDirectory(lazyDir);
+            var lazyMain = Path.Combine(lazyDir, "Save_l0.bytes");
+            File.WriteAllBytes(lazyMain, new byte[20]);
+            var lazyStaged = new System.Collections.Generic.List<string>();
+            var svcLazy = new SavepointService(store, () => "Save_l0", () => lazyMain,
+                () => 1, () => 10, () => lazyReady ? lazyDir : null,
+                f => lazyStaged.Add(f), _ => { },
+                maxCloudFiles: 1, maxCloudBytes: 1024 * 1024);
+            lazyReady = true;
+            check(svcLazy.CheckQuota() != null, "LazySavesDir_ResolvesAfterBoot");
+
+            // 审查回归 4：同秒撞名（含孤儿 .bak）按 +1s 顺延，产出名严格通过 IsTimestampName
+            var colDir = Path.Combine(root, "SavesCol");
+            Directory.CreateDirectory(colDir);
+            var colMain = Path.Combine(colDir, "Save_c0.bytes");
+            File.WriteAllBytes(colMain, new byte[] { 1, 2, 3 });
+            var now = DateTime.Now;
+            File.WriteAllBytes(Path.Combine(colDir, "Save_" + now.ToString("yyyy_MM_dd_HH_mm_ss") + ".bytes"), new byte[] { 9 });
+            File.WriteAllBytes(Path.Combine(colDir, "Save_" + now.AddSeconds(1).ToString("yyyy_MM_dd_HH_mm_ss") + ".bytes.bak"), new byte[] { 9 });
+            var colStaged = new System.Collections.Generic.List<string>();
+            var svcCol = new SavepointService(store, () => "Save_c0", () => colMain,
+                () => 1, () => 10, colDir, f => colStaged.Add(f), _ => { });
+            var colM0 = File.GetLastWriteTime(colMain);
+            File.WriteAllBytes(colMain, new byte[] { 4, 5, 6 });
+            File.SetLastWriteTime(colMain, colM0.AddSeconds(2));
+            svcCol.OnSettlement(50, colM0);
+            svcCol.Tick();
+            check(colStaged.Count == 1 && RestoreInjector.IsTimestampName(colStaged[0])
+                  && !File.Exists(Path.Combine(colDir, colStaged[0] + ".bak")),
+                "TimestampCollision_StepsSecond_AndPassesIsTimestampName");
+
             // StateStore 往返
             store.WriteLastAutoDay("Save_x", 7);
             check(new StateStore(data).ReadLastAutoDay("Save_x") == 7, "State_RoundTrip");

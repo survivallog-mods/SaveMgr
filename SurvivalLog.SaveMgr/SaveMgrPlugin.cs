@@ -14,7 +14,7 @@ public sealed class SaveMgrPlugin : BasePlugin
 {
     public const string Guid = "com.local.survivallog.savemgr";
     public const string Name = "SaveMgr";
-    public const string Version = "1.0.3"; // 作者定号：1.0.0=2026-11-01 首发；1.0.1=存档点无尽类型标签回填；1.0.2=接套件防盗署名气泡
+    public const string Version = "1.1.0"; // 作者定号：1.0.0=2026-11-01 首发；1.0.1=存档点无尽类型标签回填；1.0.2=接套件防盗署名气泡；1.1.0=修复自动存档+零毒bak+云同步保护上限
 
     internal static ManualLogSource Log;
     internal static ConfigEntry<bool> Enabled;
@@ -92,22 +92,18 @@ public sealed class SaveMgrPlugin : BasePlugin
         return new SavepointService(
             store: new StateStore(dataRoot),
             saveName: () => SaveEnv.CurrentSaveBase(),
-            mainPath: () =>
-            {
-                var dir = SaveEnv.SavesDir();
-                var name = SaveEnv.CurrentSaveBase();
-                return dir == null || name == null ? null : Path.Combine(dir, name + ".bytes");
-            },
-            intervalDays: () => IntervalDays.Value,
+            mainPath: SaveEnv.CurrentMainPath,
+            intervalDays: () => (AutoBackup != null && !AutoBackup.Value) ? 0 : IntervalDays.Value,
             currentDay: () =>
             {
                 var name = SaveEnv.CurrentSaveName();
                 return name == null ? 0 : SaveEnv.CurrentDay(name);
             },
-            savesDir: SaveEnv.SavesDir(),
+            savesDir: SaveEnv.SavesDir,
             onNewSavepoint: MenuButtons.OnNewSavepoint,
             trace: Trace,
-            persist: PersistNow);
+            persist: PersistNow,
+            onAutoLimitBlocked: MenuButtons.NotifyAutoLimit);
     }
 
     /// <summary>逐类隔离挂载 Harmony 补丁（2026-10-25 教训：PatchAll 整包挂载时单个 IL 错炸整个 Load）。</summary>

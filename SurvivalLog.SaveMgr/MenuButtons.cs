@@ -21,7 +21,7 @@ internal static class MenuButtons
   function docOf(tail) {
     var fs = document.querySelectorAll('#iframe-container iframe');
     for (var i = 0; i < fs.length; i++) {
-      try { var d = fs[i].contentDocument; if (d && d.location.pathname.indexOf(tail) !== -1) return d; } catch (e) {}
+      try { var d = fs[i].contentDocument; if (d && (fs[i].id === tail || d.location.pathname.indexOf(tail) !== -1)) return d; } catch (e) {}
     }
     return null;
   }
@@ -35,7 +35,7 @@ internal static class MenuButtons
         'background:rgba(12,14,18,.85);color:#f2efe6;padding:10px 24px;border-radius:10px;' +
         'font-size:15px;letter-spacing:1px;pointer-events:none;box-shadow:0 4px 18px rgba(0,0,0,.45);';
       doc.body.appendChild(t);
-      setTimeout(function () { t.remove(); }, 3200);
+      setTimeout(function () { t.remove(); }, (msg && msg.length > 24) ? 5500 : 3200);
     } catch (e) {}
   }
   window.__smToast = toast;
@@ -109,6 +109,18 @@ internal static class MenuButtons
     private static string _pendingRegPath;
     private static bool _lastReady;
     private static bool _saving;
+    private static int _savingSinceTick;
+    private static DateTime _lastAutoLimitToast = DateTime.MinValue;
+
+    /// <summary>自动存档因达上限被拦截时的局内提醒（挂 Root 顶层防结算弹窗遮挡；10 分钟节流防刷屏）。</summary>
+    internal static void NotifyAutoLimit(string err)
+    {
+        if (string.IsNullOrEmpty(err) || GetWebView() == null) return;
+        var now = DateTime.Now;
+        if ((now - _lastAutoLimitToast).TotalMinutes < 10) return;
+        _lastAutoLimitToast = now;
+        Toast(null, "自动存档已暂停：" + err);
+    }
 
     /// <summary>Ticker 2s 拍：注册泵/就绪态 → 守卫自愈 → drain outbox。</summary>
     internal static void Tick()
@@ -241,10 +253,12 @@ internal static class MenuButtons
         {
             if (act == "manualsave")
             {
-                if (_saving) return;                                   // 与按钮侧双保险
+                if (_saving && System.Environment.TickCount - _savingSinceTick < 55_000) return; // 防重入 + 55s 兜底防永久卡死
                 _saving = true;
+                _savingSinceTick = System.Environment.TickCount;
                 SaveMgrPlugin.Trace("按钮：立即存档（原地新档）");
-                var err = SaveMgrPlugin.Service?.ManualSaveNow();
+                var svc = SaveMgrPlugin.Service;
+                var err = svc == null ? "存档服务未就绪" : svc.ManualSaveNow();
                 if (err != null)
                 {
                     SaveMgrPlugin.Trace("manual 拒绝：" + err);
@@ -256,15 +270,17 @@ internal static class MenuButtons
         catch (Exception e) { SaveMgrPlugin.Trace("btnAct: " + e.Message); }
     }
 
-    /// <summary>页内 toast（经 Root realm 的 __smToast/docOf）。</summary>
+    /// <summary>页内 toast（经 Root realm 的 __smToast/docOf；pageTail=null 时直接挂 Root 顶层）。</summary>
     internal static void Toast(string pageTail, string msg)
     {
         try
         {
             var web = GetWebView();
             if (web == null) return;
-            var js = "window.__smToast && window.__smDoc && window.__smToast(window.__smDoc('" + pageTail + "'), '" +
-                     msg.Replace("'", "\\'") + "')";
+            var target = string.IsNullOrEmpty(pageTail)
+                ? "document"
+                : "(window.__smDoc && window.__smDoc(" + JsonSerializer.Serialize(pageTail) + "))";
+            var js = "window.__smToast && window.__smToast(" + target + ", " + JsonSerializer.Serialize(msg ?? "") + ")";
             Exec(web, js);
         }
         catch (Exception e) { SaveMgrPlugin.Trace("toast: " + e.Message); }
