@@ -1,0 +1,53 @@
+{
+  "contractSpec": 1,
+  "verifiedGamekb": "",
+  "hooks": [
+    {
+      "type": "GameCore.HotUpdate.GameSaveManager",
+      "member": "CaptureDaySnapshot",
+      "kind": "harmony",
+      "sig": "(int)",
+      "why": "结算日翻前后采主档 mtime 基线并触发自动备份等待写盘"
+    }
+  ],
+  "webui": {
+    "pages": [
+      {
+        "dir": "Root",
+        "mode": "inject",
+        "anchors": ["id=\"iframe-container\""],
+        "risk": "Root MutationObserver 监听 iframe 加载并向暂停菜单注入「立即存档」与 Toast"
+      },
+      {
+        "dir": "OutSetting",
+        "mode": "inject",
+        "anchors": [".menu-list", ".btn-restart", ".btn-exit"],
+        "risk": "克隆暂停菜单按钮样式并在 .btn-restart/.btn-exit 前插入「立即存档」"
+      },
+      {
+        "dir": "CoreUI1",
+        "mode": "indirect",
+        "risk": "F9/cmd 存档失败提示挂载到 CoreUI1 iframe 顶层"
+      }
+    ]
+  },
+  "save": {
+    "paths": ["Saves/Save_*.bytes", "Saves/Save_*.bytes.bak", "Saves/HistorySave.bytes"],
+    "types": [
+      "GameCore.HotUpdate.GameSaveManager",
+      "GameCore.HotUpdate.GameSaveData",
+      "GameCore.HotUpdate.HistoryChild",
+      "GameCore.HotUpdate.TemporaryFile",
+      "GameCore.HotUpdate.MemoryPackToolsExpand"
+    ],
+    "invariants": [
+      "新档名须符合 Save_yyyy_MM_dd_HH_mm_ss.bytes 且主档与 .bak 均未占用（防 ParseSaveTimeShort 静默丢弃或配对旧 bak）",
+      "战时复制后须 PeekGameSave 重写 FileName/Name 身份再写盘，回主菜单后 AddHistoryEntry 并回填 HistoryChild 无尽块（SetLastPlayFileName 冲刷）",
+      "进战斗 <30s 拒绝调用 SaveGame 防原生崩溃；Steam 云同步保护上限 800 档 / 800MB"
+    ]
+  },
+  "chains": [
+    "GameSaveManager.CaptureDaySnapshot -> SavepointService.OnSettlement -> BackupStore.ReadStable -> RestoreInjector.RewriteIdentity -> MenuButtons(AddHistoryEntry + CopyEndlessMeta)",
+    "OutSetting(.menu-list) / F9 -> SaveMgrPlugin.PersistNow(BeginBatchSave/SaveGame/EndBatchSave) -> MemoryPackToolsExpand.SerializeObject / TemporaryFile.WritFile"
+  ]
+}
