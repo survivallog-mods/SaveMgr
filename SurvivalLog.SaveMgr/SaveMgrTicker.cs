@@ -41,22 +41,23 @@ internal sealed class SaveMgrTicker : MonoBehaviour
 
     public void Update()
     {
-        // 热键每帧轮询（GetKeyDown 是帧边沿信号，栅在 2s 节拍上会几乎必然漏按——终审 Critical）
+        // 热键与桥接命令每帧处理；TrackBattleAge 必须在 Drain 之前执行，确保进档 30s 保护期不被抢跑绕过
         try
         {
             if (SaveMgrPlugin.Enabled == null || SaveMgrPlugin.Enabled.Value)
             {
+                SaveMgrPlugin.TrackBattleAge();
                 PollManualHotkey();
-                    }
+                SaveMgrRuntime.Drain();
+            }
         }
-        catch (Exception e) { SaveMgrPlugin.Trace("hotkey frame: " + e.Message); }
+        catch (Exception e) { SaveMgrPlugin.Trace("frame: " + e.Message); }
 
         _acc += Time.unscaledDeltaTime;
         if (_acc < 2f) return;
         _acc = 0;
         if (SaveMgrPlugin.Enabled != null && !SaveMgrPlugin.Enabled.Value) return;
-        SaveMgrRuntime.Drain();
-        try { SaveMgrPlugin.TrackBattleAge(); SaveMgrPlugin.Service?.Tick(); } catch (Exception e) { SaveMgrPlugin.Trace("svcTick: " + e.Message); }
+        try { SaveMgrPlugin.Service?.Tick(); } catch (Exception e) { SaveMgrPlugin.Trace("svcTick: " + e.Message); }
         PollCmdFile();
         MenuButtons.Tick();
         DayWatcher.Step();

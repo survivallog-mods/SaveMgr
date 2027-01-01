@@ -58,6 +58,19 @@ internal static class MenuButtons
     }
   }, 1000);
 
+  function flushOutbox() {
+    if (!window.__SM_BRIDGE__ || !window.vuplex || !window.vuplex.postMessage) return;
+    while (window.__smOutbox && window.__smOutbox.length) {
+      var act = window.__smOutbox[0];
+      try {
+        window.vuplex.postMessage('__SAVEMGR__:act:' + act);
+        window.__smOutbox.shift();
+      } catch (e) { break; }
+    }
+  }
+  window.__smFlush = flushOutbox;
+  window.addEventListener('vuplexready', flushOutbox);
+
   function installEsc(d) {
     var list = d.querySelector('.menu-list');
     if (!list || list.querySelector('.__sm_entry')) return;
@@ -76,12 +89,14 @@ internal static class MenuButtons
       window.__smSavingSince = Date.now();
       window.__smRefreshBtn();
       window.__smOutbox.push('manualsave');
+      flushOutbox();
     });
     list.insertBefore(b, anchor);
   }
   function install() {
     var b = docOf('OutSetting'); if (b) installEsc(b);
   }
+  window.__smInstall = install;
   function hookLoads() {
     var fs = document.querySelectorAll('#iframe-container iframe');
     for (var i = 0; i < fs.length; i++) {
@@ -107,7 +122,6 @@ internal static class MenuButtons
 
     private static readonly System.Collections.Generic.List<PendingReg> _pendingReg = new();
     private static string _pendingRegPath;
-    private static bool _lastReady;
     private static bool _saving;
     private static int _savingSinceTick;
     private static DateTime _lastAutoLimitToast = DateTime.MinValue;
@@ -122,7 +136,7 @@ internal static class MenuButtons
         Toast(null, "自动存档已暂停：" + err);
     }
 
-    /// <summary>Ticker 2s 拍：注册泵/就绪态 → 守卫自愈 → drain outbox。</summary>
+    /// <summary>Ticker 2s 拍：注册泵 → 守卫自愈与就绪态同步 → 仅降级态 drain outbox。</summary>
     internal static void Tick()
     {
         try
@@ -132,18 +146,24 @@ internal static class MenuButtons
             var web = GetWebView();
             if (web == null) return;
 
-            var guard = "window.__smObserver && window.__smSelfCheck && window.__smSelfCheck()";
-            Exec(web, "if(!(" + guard + ")){" + EntryJs + "}");
+            var bridgeFlag = SaveMgrBridge.Installed ? "window.__SM_BRIDGE__=1;" : "";
+            var readyLit = SaveMgrPlugin.BattleReady() ? "true" : "false";
+            var boot = "if(!window.__smObserver){" + EntryJs + "}else if(window.__smSelfCheck&&!window.__smSelfCheck()&&window.__smInstall){window.__smInstall();}";
+            var sync = "if(window.__smSetReady&&window.__smReady!==" + readyLit + ")window.__smSetReady(" + readyLit + ");";
+            var flush = SaveMgrBridge.Installed ? "if(window.__smFlush)window.__smFlush();" : "";
+            Exec(web, bridgeFlag + boot + sync + flush);
 
-            Action<string> cb = r => SaveMgrRuntime.Enqueue(() => Handle(r));
-            var ok = Il2CppInterop.Runtime.DelegateSupport.ConvertDelegate<Il2CppSystem.Action<string>>(cb);
-            web.ExecuteJavaScript("window.__smDrain ? window.__smDrain() : '[]'", ok);
+            if (!SaveMgrBridge.Installed)
+            {
+                Action<string> cb = r => SaveMgrRuntime.Enqueue(() => Handle(r));
+                var ok = Il2CppInterop.Runtime.DelegateSupport.ConvertDelegate<Il2CppSystem.Action<string>>(cb);
+                web.ExecuteJavaScript("window.__smDrain ? window.__smDrain() : '[]'", ok);
+            }
         }
         catch (Exception e) { SaveMgrPlugin.Trace("btnTick: " + e.Message); }
     }
 
-    /// <summary>注册泵 + 就绪态：主菜单期补注册 pending 新档（AddHistoryEntry + 无尽类型回填）；
-    /// 战斗期推送 30s 保护期就绪态（按钮「准备中」→「立即存档」）。</summary>
+    /// <summary>注册泵：主菜单期补注册 pending 新档（AddHistoryEntry + 无尽类型回填）。</summary>
     private static void TickSavepoint()
     {
         try
@@ -158,12 +178,6 @@ internal static class MenuButtons
                         var r = RestoreInjector.Register(p.File, p.Source);
                         SaveMgrPlugin.Trace("新档注册" + (r ? "成功 " + p.File : "跳过 " + p.File));
                     }
-            }
-            var ready = SaveMgrPlugin.BattleReady();
-            if (ready != _lastReady)
-            {
-                _lastReady = ready;
-                ExecJs("window.__smSetReady && window.__smSetReady(" + (ready ? "true" : "false") + ")");
             }
         }
         catch (Exception e) { SaveMgrPlugin.Trace("regPump: " + e.Message); }
@@ -247,7 +261,7 @@ internal static class MenuButtons
         catch (Exception e) { SaveMgrPlugin.Trace("btnHandle: " + e.Message); }
     }
 
-    private static void HandleOne(string act)
+    internal static void HandleOne(string act)
     {
         try
         {
@@ -308,7 +322,7 @@ internal static class MenuButtons
 
     private static void Exec(Vuplex.WebView.IWebView web, string js)
     {
-        try { web.ExecuteJavaScript(js); }
+        try { web.ExecuteJavaScript(js, null); }
         catch (Exception e) { SaveMgrPlugin.Trace("exec: " + e.Message); }
     }
 }

@@ -14,7 +14,7 @@ public sealed class SaveMgrPlugin : BasePlugin
 {
     public const string Guid = "com.local.survivallog.savemgr";
     public const string Name = "SaveMgr";
-    public const string Version = "1.1.0"; // 作者定号：1.0.0=2026-11-01 首发；1.0.1=存档点无尽类型标签回填；1.0.2=接套件防盗署名气泡；1.1.0=修复自动存档+零毒bak+云同步保护上限
+    public const string Version = "1.1.1"; // 作者定号：1.0.0=2026-11-01 首发；1.0.1=存档点无尽类型标签回填；1.0.2=接套件防盗署名气泡；1.1.0=修复自动存档+零毒bak+云同步保护上限
 
     internal static ManualLogSource Log;
     internal static ConfigEntry<bool> Enabled;
@@ -29,6 +29,7 @@ public sealed class SaveMgrPlugin : BasePlugin
     /// （00:35 实锤：进档初期灌 SaveGame 会 native 崩；进档半分钟后多次实机安全）。</summary>
     internal static void PersistNow()
     {
+        TrackBattleAge();
         if (System.Environment.TickCount - _battleSinceTick < 30_000)
             throw new System.InvalidOperationException("刚进入游戏，请稍候半分钟再存档");
         // 复刻结算的持久化包裹（2026-11-01 01:05/01:09 实测：裸 SaveGame 只"武装延迟写"，
@@ -45,6 +46,7 @@ public sealed class SaveMgrPlugin : BasePlugin
     {
         try
         {
+            TrackBattleAge();
             var inb = SaveEnv.Gsm != null && SaveEnv.Gsm.IsInBattle;
             return !inb || System.Environment.TickCount - _battleSinceTick >= 30_000;
         }
@@ -77,6 +79,7 @@ public sealed class SaveMgrPlugin : BasePlugin
 
         // 游戏内实体按钮层（主菜单「一键回档」/局内 ESC「立即存档」）由 Ticker 驱动，见 MenuButtons
         InstallPatches();                     // 逐类隔离挂载（EndlessGuard 实证模式：坏一个不连坐）
+        SaveMgrBridge.Install();
         TickerHost.Install();
 
         Trace("loaded：服务+结算钩子+Ticker 接线（回档 Task 8 接入）");
